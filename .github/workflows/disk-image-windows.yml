@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   image:
@@ -27,30 +28,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libxml2-dev libusb-1.0-0-dev libzip-dev meson ninja-build
 
-      - name: Setup MSYS2
+      # qdl.exe as the project's CI built it from this very commit (MINGW64,
+      # DLLs bundled): MSYS2 no longer ships libusb for MINGW64, so it cannot
+      # be rebuilt the same way here.
+      - name: Fetch the Windows qdl.exe built by the Buildtest workflow
         if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        uses: actions/download-artifact@v4
         with:
-          msystem: MINGW64
-          update: true
-          install: >
-            base-devel
-            git
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-meson
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-libxml2
-            mingw-w64-x86_64-libusb
-            mingw-w64-x86_64-libzip
-            mingw-w64-x86_64-xz
+          name: qdl-binary-windows-x64
+          run-id: 45619984742
+          github-token: ${{ github.token }}
+          path: qdl-win
 
       - name: Build qdl (Linux)
         if: runner.os == 'Linux'
-        run: meson setup build -Dtests=disabled && meson compile -C build
-
-      - name: Build qdl (Windows)
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
         run: meson setup build -Dtests=disabled && meson compile -C build
 
       - name: Generate the Shikra SD-card layout (qcom-ptool PR 234)
@@ -76,9 +67,9 @@ jobs:
 
       - name: Build the disk image with qdl (Windows)
         if: runner.os == 'Windows'
-        shell: msys2 {0}
+        shell: bash
         working-directory: out/shikra-evk-sdcard/emmc
-        run: ../../../build/qdl.exe --disk-image=shikra.img --disk-size=1G prog_firehose_ddr.elf rawprogram0.xml patch0.xml
+        run: ../../../qdl-win/qdl.exe --disk-image=shikra.img --disk-size=1G prog_firehose_ddr.elf rawprogram0.xml patch0.xml
 
       - name: Verify the qdl image
         shell: bash
