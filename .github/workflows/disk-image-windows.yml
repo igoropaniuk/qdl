@@ -1,0 +1,116 @@
+name: Disk image on Windows
+
+on:
+  push:
+    branches: [test/disk-image-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2-dev libusb-1.0-0-dev libzip-dev meson ninja-build
+
+      - name: Setup MSYS2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >
+            git
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-meson
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-libxml2
+            mingw-w64-x86_64-libusb
+            mingw-w64-x86_64-libzip
+            mingw-w64-x86_64-xz
+
+      - name: Build qdl (Linux)
+        if: runner.os == 'Linux'
+        run: meson setup build -Dtests=disabled && meson compile -C build
+
+      - name: Build qdl (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: meson setup build -Dtests=disabled && meson compile -C build
+
+      - name: Generate the Shikra SD-card layout (qcom-ptool PR 234)
+        shell: bash
+        env:
+          PTOOL_SEED: qcom-ptool-ci
+        run: |
+          git init -q ptool && cd ptool
+          git fetch -q --depth 1 https://github.com/qualcomm-linux/qcom-ptool refs/pull/234/head
+          git checkout -q FETCH_HEAD
+          python -m pip install -q .
+          python -m qcom_ptool.cli build -o ../out platforms/shikra-evk.yaml
+          ls ../out/shikra-evk-sdcard/emmc
+
+      - name: Create the input files
+        shell: bash
+        run: python .github/disk-image-check/gen.py out/shikra-evk-sdcard/emmc $((64 * 1024 * 1024))
+
+      - name: Build the disk image with qdl (Linux)
+        if: runner.os == 'Linux'
+        working-directory: out/shikra-evk-sdcard/emmc
+        run: ../../../build/qdl --disk-image=shikra.img --disk-size=1G prog_firehose_ddr.elf rawprogram0.xml patch0.xml
+
+      - name: Build the disk image with qdl (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        working-directory: out/shikra-evk-sdcard/emmc
+        run: ../../../build/qdl.exe --disk-image=shikra.img --disk-size=1G prog_firehose_ddr.elf rawprogram0.xml patch0.xml
+
+      - name: Verify the qdl image
+        shell: bash
+        run: python .github/disk-image-check/verify.py out/shikra-evk-sdcard/emmc/shikra.img out/shikra-evk-sdcard/emmc dumps/qdl
+
+      # 1 GiB in 512-byte sectors, the size given to qdl
+      - name: Build the disk image with msp.py
+        if: always()
+        shell: bash
+        working-directory: out/shikra-evk-sdcard/emmc
+        run: |
+          printf 'Y\nY\nY\n' | python -m qcom_ptool.msp -r rawprogram0.xml -p patch0.xml -d 2097152 > msp.log 2>&1 || { tail -40 msp.log; exit 1; }
+          tail -5 msp.log
+          ls -l singleimage.bin shikra.img
+
+      - name: Verify the msp.py image
+        if: always()
+        shell: bash
+        run: python .github/disk-image-check/verify.py out/shikra-evk-sdcard/emmc/singleimage.bin out/shikra-evk-sdcard/emmc dumps/msp
+
+      - name: Compare the qdl and msp.py images
+        if: always()
+        shell: bash
+        working-directory: out/shikra-evk-sdcard/emmc
+        run: |
+          sha256sum shikra.img singleimage.bin
+          cmp shikra.img singleimage.bin && echo "qdl and msp.py images are identical"
+
+      - name: Upload the image dumps
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-dumps-${{ matrix.os }}
+          path: |
+            dumps/**
+            out/shikra-evk-sdcard/emmc/msp.log
+          if-no-files-found: warn
